@@ -734,6 +734,46 @@ async function sendFile(ctx, args = {}) {
   ));
 }
 
+// --- edit / delete ---
+
+// args: { chat, messageId, text, parseMode?, noPreview? }. Edits the text of a
+// message this account sent and refreshes its archived copy. Returns
+// { channelId, messageId, editDate, warning? }.
+async function messagesEdit(ctx, args = {}) {
+  let warning = null;
+  const onEdited = (message) => {
+    try {
+      ctx.messageSyncService.archiveEditedMessage(message);
+    } catch (error) {
+      const reason = formatErrorMessage(error);
+      console.error(`[archive] messagesEdit in ${args.chat}: message ${message?.id} was edited but its archived copy was not updated: ${reason}`);
+      warning = `Message edited but its archived copy was not updated: ${reason}`;
+    }
+  };
+  const result = await ctx.telegramClient.editTextMessage(args.chat, args.messageId, args.text, {
+    parseMode: args.parseMode,
+    noPreview: args.noPreview,
+    onEdited,
+  });
+  return warning ? { ...result, warning } : result;
+}
+
+// args: { chat, messageIds, revoke? }. Deletes messages and drops them from the
+// archive. Returns { channelId, messageIds, revoke, warning? }.
+async function messagesDelete(ctx, args = {}) {
+  const result = await ctx.telegramClient.deleteMessages(args.chat, args.messageIds, {
+    revoke: args.revoke,
+  });
+  try {
+    ctx.messageSyncService.archiveDeletedMessages(result.channelId, result.messageIds);
+  } catch (error) {
+    const reason = formatErrorMessage(error);
+    console.error(`[archive] messagesDelete in ${args.chat}: messages were deleted but not removed from the archive: ${reason}`);
+    return { ...result, warning: `Messages deleted but not removed from the archive: ${reason}` };
+  }
+  return result;
+}
+
 // --- topics ---
 
 // args: { channelId, query?, limit? }. Lists/searches forum topics and refreshes
@@ -964,6 +1004,8 @@ export const OPERATIONS = {
   sendText,
   sendPhoto,
   sendFile,
+  messagesEdit,
+  messagesDelete,
   topicsList,
   tagsSet,
   tagsList,

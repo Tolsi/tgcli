@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { InputMedia, Long, Message, PeersIndex, UpdatesManager } from '@mtcute/core';
-import { resolvePeer, sendMedia, sendText } from '@mtcute/core/methods.js';
+import { deleteMessagesById, editMessage, resolvePeer, sendMedia, sendText } from '@mtcute/core/methods.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { printSendOutcome } from '../cli.js';
@@ -166,6 +166,8 @@ async function createHarness({ respond, dbPath }) {
     // Uploading is out of scope: a dice needs no upload and takes the same params.
     sendMedia: (peer, _media, params) => sendMedia(raw, peer, InputMedia.dice('🎲', {}), params),
     resolvePeer: (peer) => resolvePeer(raw, peer),
+    editMessage: (params) => editMessage(raw, params),
+    deleteMessagesById: (peer, ids, params) => deleteMessagesById(raw, peer, ids, params),
     _normalizeInputMedia: async () => ({ _: 'inputMediaDice', emoticon: '🎲' }),
     call,
     handleClientUpdate: raw.handleClientUpdate,
@@ -649,5 +651,129 @@ describe('archiving messages sent by tgcli', () => {
 
       expect(error).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('archiving messages edited or deleted by tgcli', () => {
+  let storeDir;
+  let harness;
+
+  const start = async (respond) => {
+    harness = await createHarness({ respond, dbPath: path.join(storeDir, 'messages.db') });
+    return harness;
+  };
+
+  const seedChat = (channelId) => {
+    harness.messageSyncService.db.prepare(`
+      INSERT INTO channels (channel_id, peer_title, sync_enabled, last_message_id)
+      VALUES (?, 'Seeded', 1, 20)
+    `).run(channelId);
+  };
+
+  const seedMessage = (raw) => {
+    harness.messageSyncService._handleIncomingMessage(parsed(raw), { isEdit: false });
+  };
+
+  const archived = (channelId) => harness.messageSyncService.db.prepare(`
+    SELECT message_id, text FROM messages WHERE channel_id = ? ORDER BY message_id
+  `).all(channelId);
+
+  const linkCount = (channelId) => harness.messageSyncService.db.prepare(`
+    SELECT COUNT(*) AS count FROM message_links WHERE channel_id = ?
+  `).get(channelId).count;
+
+  beforeEach(() => {
+    storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tgcli-edit-delete-test-'));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    harness?.manager?.stopLoop();
+    if (harness?.messageSyncService?.db?.open) {
+      harness.messageSyncService.db.close();
+    }
+    fs.rmSync(storeDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('updates the archived copy of an edited channel message, which onEditMessage never sees', async () => {
+    const { services, call, messageSyncService } = await start((request) => {
+      expect(request._).toBe('messages.editMessage');
+      return updatesWith({
+        _: 'updateEditChannelMessage',
+        message: ownChannelMessage(11, { message: 'fixed', editDate: 1700000100 }),
+        pts: 1,
+        ptsCount: 1,
+      });
+    });
+    seedChat(CHANNEL_ID);
+    seedMessage(ownChannelMessage(11, { message: 'typo' }));
+    const realtime = vi.spyOn(messageSyncService, '_handleIncomingMessage');
+
+    const result = await OPERATIONS.messagesEdit(services, { chat: CHANNEL_ID, messageId: 11, text: 'fixed' });
+
+    expect(result).toEqual({ channelId: CHANNEL_ID, messageId: 11, editDate: new Date(1700000100 * 1000).toISOString() });
+    const request = call.mock.calls.map(([req]) => req).find((req) => req._ === 'messages.editMessage');
+    expect(request).toMatchObject({ id: 11, message: 'fixed' });
+    expect(realtime).not.toHaveBeenCalled();
+    expect(archived(CHANNEL_ID)).toEqual([{ message_id: 11, text: 'fixed' }]);
+  });
+
+  it('removes deleted channel messages and their links from the archive', async () => {
+    const { services, call } = await start((request) => {
+      expect(request._).toBe('channels.deleteMessages');
+      return { _: 'messages.affectedMessages', pts: 1, ptsCount: request.id.length };
+    });
+    seedChat(CHANNEL_ID);
+    seedMessage(ownChannelMessage(11, { message: 'see https://example.com' }));
+    seedMessage(ownChannelMessage(12));
+    seedMessage(rawChannelMessage(13));
+    expect(linkCount(CHANNEL_ID)).toBe(1);
+
+    const result = await OPERATIONS.messagesDelete(services, { chat: CHANNEL_ID, messageIds: [11, 12, 11] });
+
+    expect(result).toEqual({ channelId: CHANNEL_ID, messageIds: [11, 12], revoke: true });
+    const request = call.mock.calls.map(([req]) => req).find((req) => req._ === 'channels.deleteMessages');
+    expect(request.id).toEqual([11, 12]);
+    expect(archived(CHANNEL_ID).map((row) => row.message_id)).toEqual([13]);
+    expect(linkCount(CHANNEL_ID)).toBe(0);
+  });
+
+  it('deletes in a private chat for yourself only with revoke: false, and only from that chat', async () => {
+    const { services, call } = await start((request) => {
+      expect(request._).toBe('messages.deleteMessages');
+      return { _: 'messages.affectedMessages', pts: START_PTS + 1, ptsCount: request.id.length };
+    });
+    seedChat(FRIEND_CHAT_ID);
+    seedChat(CHANNEL_ID);
+    seedMessage(ownFriendMessage(11));
+    seedMessage(ownChannelMessage(11));
+
+    const result = await OPERATIONS.messagesDelete(services, { chat: FRIEND_CHAT_ID, messageIds: [11], revoke: false });
+
+    expect(result).toEqual({ channelId: FRIEND_CHAT_ID, messageIds: [11], revoke: false });
+    const request = call.mock.calls.map(([req]) => req).find((req) => req._ === 'messages.deleteMessages');
+    expect(request).toMatchObject({ id: [11], revoke: false });
+    expect(archived(FRIEND_CHAT_ID)).toEqual([]);
+    expect(archived(CHANNEL_ID).map((row) => row.message_id)).toEqual([11]);
+  });
+
+  it('reports, but does not fail, an edit whose archive update throws', async () => {
+    const { services, messageSyncService } = await start(() => updatesWith({
+      _: 'updateEditChannelMessage',
+      message: ownChannelMessage(11, { message: 'fixed', editDate: 1700000100 }),
+      pts: 1,
+      ptsCount: 1,
+    }));
+    seedChat(CHANNEL_ID);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(messageSyncService, 'archiveEditedMessage').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+
+    const result = await OPERATIONS.messagesEdit(services, { chat: CHANNEL_ID, messageId: 11, text: 'fixed' });
+
+    expect(result.messageId).toBe(11);
+    expect(result.warning).toBe('Message edited but its archived copy was not updated: disk full');
   });
 });

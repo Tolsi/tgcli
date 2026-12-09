@@ -454,6 +454,40 @@ const messagesSendSchema = {
     .describe("Optional message ID to reply to"),
 };
 
+const messagesEditSchema = {
+  channelId: channelIdSchema.describe("Numeric channel ID or username"),
+  messageId: z
+    .number({ invalid_type_error: "messageId must be a number" })
+    .int()
+    .positive()
+    .describe("ID of the message to edit (must be sent by this account)"),
+  text: z
+    .string({ invalid_type_error: "text must be a string" })
+    .min(1)
+    .describe("New message text"),
+  parseMode: z
+    .enum(["markdown", "html", "none"])
+    .optional()
+    .describe("Optional parse mode for the new text"),
+};
+
+const messagesDeleteSchema = {
+  channelId: channelIdSchema.describe("Numeric channel ID or username"),
+  messageIds: z
+    .array(
+      z
+        .number({ invalid_type_error: "messageIds must contain numbers" })
+        .int()
+        .positive(),
+    )
+    .min(1)
+    .describe("IDs of the messages to delete"),
+  revoke: z
+    .boolean()
+    .optional()
+    .describe("Delete for everyone (default true); false deletes only for this account in private chats and basic groups"),
+};
+
 const messagesSendFileSchema = {
   channelId: channelIdSchema.describe("Numeric channel ID or username"),
   filePath: z
@@ -1063,6 +1097,53 @@ function createServerInstance() {
           {
             type: "text",
             text: JSON.stringify({ channelId, ...result }, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    "messagesEdit",
+    "Edits the text of a message sent by this account.",
+    messagesEditSchema,
+    async ({ channelId, messageId, text, parseMode }) => {
+      await ensureTelegramConnected();
+      const result = await OPERATIONS.messagesEdit(warmServices, {
+        chat: channelId,
+        messageId,
+        text,
+        parseMode,
+      });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(result, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    "messagesDelete",
+    "Deletes messages from a channel or chat.",
+    messagesDeleteSchema,
+    async ({ channelId, messageIds, revoke }) => {
+      await ensureTelegramConnected();
+      const result = await OPERATIONS.messagesDelete(warmServices, {
+        chat: channelId,
+        messageIds,
+        revoke,
+      });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(result, null, 2),
           },
         ],
       };

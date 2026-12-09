@@ -134,6 +134,14 @@ This document defines the consolidated MCP tool surface. The goal is fewer tools
 - Params: channelId (required), filePath (required), caption?, filename?, topicId?
 - Output: { messageId }.
 
+### messagesEdit
+- Params: channelId (required), messageId (required), text (required), parseMode? (markdown|html|none)
+- Output: { channelId, messageId, editDate, warning? }.
+
+### messagesDelete
+- Params: channelId (required), messageIds (required, non-empty), revoke? (default true)
+- Output: { channelId, messageIds, revoke, warning? }.
+
 ## Media
 ### mediaDownload
 - Params: channelId (required), messageId (required), outputPath? (file or directory)

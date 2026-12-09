@@ -388,6 +388,24 @@ function buildProgram() {
     .option('--after <n>', 'Messages after')
     .action(withGlobalOptions((globalFlags, options) => runMessagesContext(globalFlags, options)));
 
+  messages
+    .command('edit')
+    .description('Edit the text of a message you sent')
+    .option('--chat <id|username>', 'Channel identifier')
+    .option('--id <msgId>', 'Message id')
+    .option('--message <text>', 'New message text')
+    .addOption(new Option('--text <text>', 'Alias for --message').hideHelp())
+    .option('--parse-mode <mode>', 'Parse mode: markdown|html|none')
+    .option('--no-preview', 'Disable link preview')
+    .action(withGlobalOptions((globalFlags, options) => runMessagesEdit(globalFlags, options)));
+  messages
+    .command('delete')
+    .description('Delete messages')
+    .option('--chat <id|username>', 'Channel identifier')
+    .option('--id <msgId>', 'Message id (repeatable or comma-separated)', collectList)
+    .option('--for-me', 'Delete only for yourself (private chats and basic groups)')
+    .action(withGlobalOptions((globalFlags, options) => runMessagesDelete(globalFlags, options)));
+
   const send = program.command('send').description('Send text, photos, or files');
   send
     .command('text')
@@ -2927,6 +2945,75 @@ async function runChannelsMarkRead(globalFlags, options = {}) {
     writeJson(result);
   } else {
     console.log(`Marked channel ${result.channelId} as read up to message ${result.messageId}.`);
+  }
+}
+
+async function runMessagesEdit(globalFlags, options = {}) {
+  if (!options.chat) {
+    throw new Error('--chat is required');
+  }
+  if (!options.id) {
+    throw new Error('--id is required');
+  }
+  const messageId = Number(options.id);
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    throw new Error('--id must be a positive integer');
+  }
+  const text = options.message ?? options.text;
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new Error('--message is required');
+  }
+  const result = await runOperation(globalFlags, {
+    op: 'messagesEdit',
+    args: {
+      chat: options.chat,
+      messageId,
+      text,
+      parseMode: parseSendParseMode(options.parseMode) ?? undefined,
+      // commander sets `preview: false` for --no-preview.
+      noPreview: options.preview === false,
+    },
+  });
+  if (globalFlags.json) {
+    writeJson(result);
+    return;
+  }
+  console.log(`Edited message ${result.messageId} in ${result.channelId}.`);
+  if (result.warning) {
+    console.error(`Warning: ${result.warning}`);
+  }
+}
+
+async function runMessagesDelete(globalFlags, options = {}) {
+  if (!options.chat) {
+    throw new Error('--chat is required');
+  }
+  const rawIds = parseListValues(options.id);
+  if (!rawIds.length) {
+    throw new Error('--id is required');
+  }
+  const messageIds = rawIds.map((value) => {
+    const id = Number(value);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new Error(`--id must be a positive integer (got "${value}")`);
+    }
+    return id;
+  });
+  const result = await runOperation(globalFlags, {
+    op: 'messagesDelete',
+    args: { chat: options.chat, messageIds, revoke: !options.forMe },
+  });
+  if (globalFlags.json) {
+    writeJson(result);
+    return;
+  }
+  const count = result.messageIds.length;
+  console.log(
+    `Deleted ${count} message${count === 1 ? '' : 's'} (${result.messageIds.join(', ')}) in ${result.channelId}` +
+      `${result.revoke ? '' : ' for yourself only'}.`,
+  );
+  if (result.warning) {
+    console.error(`Warning: ${result.warning}`);
   }
 }
 
