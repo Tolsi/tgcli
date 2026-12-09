@@ -168,6 +168,7 @@ async function createHarness({ respond, dbPath }) {
     resolvePeer: (peer) => resolvePeer(raw, peer),
     editMessage: (params) => editMessage(raw, params),
     deleteMessagesById: (peer, ids, params) => deleteMessagesById(raw, peer, ids, params),
+    storage: raw.storage,
     _normalizeInputMedia: async () => ({ _: 'inputMediaDice', emoticon: '🎲' }),
     call,
     handleClientUpdate: raw.handleClientUpdate,
@@ -756,6 +757,28 @@ describe('archiving messages edited or deleted by tgcli', () => {
     expect(request).toMatchObject({ id: [11], revoke: false });
     expect(archived(FRIEND_CHAT_ID)).toEqual([]);
     expect(archived(CHANNEL_ID).map((row) => row.message_id)).toEqual([11]);
+  });
+
+  it('removes a message deleted from Saved Messages, which the archive keys by the own user id', async () => {
+    const { services } = await start((request) => {
+      expect(request._).toBe('messages.deleteMessages');
+      return { _: 'messages.affectedMessages', pts: START_PTS + 1, ptsCount: 1 };
+    });
+    seedChat(String(SELF_ID));
+    seedMessage({
+      _: 'message',
+      id: 25,
+      date: 1700000025,
+      out: true,
+      peerId: { _: 'peerUser', userId: SELF_ID },
+      fromId: { _: 'peerUser', userId: SELF_ID },
+      message: 'note to self',
+    });
+
+    const result = await OPERATIONS.messagesDelete(services, { chat: 'me', messageIds: [25] });
+
+    expect(result.channelId).toBe(String(SELF_ID));
+    expect(archived(String(SELF_ID))).toEqual([]);
   });
 
   it('reports, but does not fail, an edit whose archive update throws', async () => {

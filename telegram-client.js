@@ -1317,14 +1317,28 @@ class TelegramClient {
     const revoke = options.revoke !== false;
     const peerRef = normalizeChannelId(channelId);
     const peer = await this.client.resolvePeer(peerRef);
+    // Resolved before deleting, so a failure here never follows a delete that went through.
+    const markedId = await this._markedIdOfResolvedPeer(peer, channelId);
     await this.client.deleteMessagesById(peer, uniqueIds, { revoke });
-    let markedId;
-    try {
-      markedId = String(getMarkedPeerId(peer));
-    } catch {
-      markedId = String(channelId);
-    }
     return { channelId: markedId, messageIds: uniqueIds, revoke };
+  }
+
+  // The archive keys Saved Messages by the account's own user id, which
+  // inputPeerSelf does not carry.
+  async _markedIdOfResolvedPeer(peer, fallback) {
+    if (peer?._ === 'inputPeerSelf') {
+      const cachedSelfId = this.client.storage?.self?.getCached?.()?.userId;
+      if (cachedSelfId) {
+        return String(cachedSelfId);
+      }
+      const me = await this.client.getMe();
+      return String(me.id);
+    }
+    try {
+      return String(getMarkedPeerId(peer));
+    } catch {
+      return String(fallback);
+    }
   }
 
   async sendFileMessage(channelId, filePath, options = {}) {

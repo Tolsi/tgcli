@@ -71,6 +71,27 @@ describe('deleteMessages', () => {
     expect(result).toEqual({ channelId: '-1000000000999', messageIds: [3, 4], revoke: true });
   });
 
+  it('reports Saved Messages by the account\'s own user id, which the archive keys it by', async () => {
+    tc.client.resolvePeer.mockResolvedValue({ _: 'inputPeerSelf' });
+    tc.client.getMe = vi.fn().mockResolvedValue({ id: 6285406 });
+
+    const result = await tc.deleteMessages('me', [3]);
+
+    expect(result.channelId).toBe('6285406');
+    expect(tc.client.getMe).toHaveBeenCalled();
+  });
+
+  it('prefers the cached self id over asking Telegram', async () => {
+    tc.client.resolvePeer.mockResolvedValue({ _: 'inputPeerSelf' });
+    tc.client.getMe = vi.fn();
+    tc.client.storage = { self: { getCached: () => ({ userId: 42 }) } };
+
+    const result = await tc.deleteMessages('me', [3]);
+
+    expect(result.channelId).toBe('42');
+    expect(tc.client.getMe).not.toHaveBeenCalled();
+  });
+
   it('deletes for this account only with revoke: false', async () => {
     await tc.deleteMessages('@chat', [3], { revoke: false });
     expect(tc.client.deleteMessagesById).toHaveBeenCalledWith(expect.anything(), [3], { revoke: false });
